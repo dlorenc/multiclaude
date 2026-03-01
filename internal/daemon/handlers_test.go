@@ -1359,3 +1359,203 @@ func TestHandleClearCurrentRepo(t *testing.T) {
 		t.Errorf("Current repo not cleared, got: %s", d.state.GetCurrentRepo())
 	}
 }
+
+// =============================================================================
+// Tests for PR #338: handleListRepos enriched response
+// =============================================================================
+
+// TestHandleListReposRichAgentBreakdown tests the rich response from handleListRepos
+// includes correct agent counting and type breakdown.
+// PR #338 adds core_agents and worker_names arrays to this response.
+func TestHandleListReposRichAgentBreakdown(t *testing.T) {
+	tests := []struct {
+		name            string
+		setupState      func(*state.State)
+		wantRepoCount   int
+		wantTotalAgents int
+		wantWorkerCount int
+	}{
+		{
+			name:            "empty repo",
+			setupState:      func(s *state.State) {
+				s.AddRepo("test-repo", &state.Repository{
+					GithubURL:   "https://github.com/test/repo",
+					TmuxSession: "mc-test",
+					Agents:      make(map[string]state.Agent),
+				})
+			},
+			wantRepoCount:   1,
+			wantTotalAgents: 0,
+			wantWorkerCount: 0,
+		},
+		{
+			name: "repo with mixed agents",
+			setupState: func(s *state.State) {
+				s.AddRepo("test-repo", &state.Repository{
+					GithubURL:   "https://github.com/test/repo",
+					TmuxSession: "mc-test",
+					Agents:      make(map[string]state.Agent),
+				})
+				s.AddAgent("test-repo", "supervisor", state.Agent{
+					Type:       state.AgentTypeSupervisor,
+					TmuxWindow: "supervisor",
+					CreatedAt:  time.Now(),
+				})
+				s.AddAgent("test-repo", "merge-queue", state.Agent{
+					Type:       state.AgentTypeMergeQueue,
+					TmuxWindow: "merge-queue",
+					CreatedAt:  time.Now(),
+				})
+				s.AddAgent("test-repo", "worker-1", state.Agent{
+					Type:       state.AgentTypeWorker,
+					TmuxWindow: "worker-1",
+					Task:       "fix bug",
+					CreatedAt:  time.Now(),
+				})
+				s.AddAgent("test-repo", "worker-2", state.Agent{
+					Type:       state.AgentTypeWorker,
+					TmuxWindow: "worker-2",
+					Task:       "add feature",
+					CreatedAt:  time.Now(),
+				})
+			},
+			wantRepoCount:   1,
+			wantTotalAgents: 4,
+			wantWorkerCount: 2,
+		},
+		{
+			name: "repo with only workers",
+			setupState: func(s *state.State) {
+				s.AddRepo("test-repo", &state.Repository{
+					GithubURL:   "https://github.com/test/repo",
+					TmuxSession: "mc-test",
+					Agents:      make(map[string]state.Agent),
+				})
+				s.AddAgent("test-repo", "worker-1", state.Agent{
+					Type:       state.AgentTypeWorker,
+					TmuxWindow: "worker-1",
+					CreatedAt:  time.Now(),
+				})
+			},
+			wantRepoCount:   1,
+			wantTotalAgents: 1,
+			wantWorkerCount: 1,
+		},
+		{
+			name: "repo with only core agents",
+			setupState: func(s *state.State) {
+				s.AddRepo("test-repo", &state.Repository{
+					GithubURL:   "https://github.com/test/repo",
+					TmuxSession: "mc-test",
+					Agents:      make(map[string]state.Agent),
+				})
+				s.AddAgent("test-repo", "supervisor", state.Agent{
+					Type:       state.AgentTypeSupervisor,
+					TmuxWindow: "supervisor",
+					CreatedAt:  time.Now(),
+				})
+			},
+			wantRepoCount:   1,
+			wantTotalAgents: 1,
+			wantWorkerCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, cleanup := setupTestDaemonWithState(t, tt.setupState)
+			defer cleanup()
+
+			resp := d.handleListRepos(socket.Request{
+				Command: "list_repos",
+				Args:    map[string]interface{}{"rich": true},
+			})
+
+			if !resp.Success {
+				t.Fatalf("handleListRepos() failed: %s", resp.Error)
+			}
+
+			repos, ok := resp.Data.([]map[string]interface{})
+			if !ok {
+				t.Fatalf("Expected []map[string]interface{}, got %T", resp.Data)
+			}
+
+			if len(repos) != tt.wantRepoCount {
+				t.Errorf("repo count = %d, want %d", len(repos), tt.wantRepoCount)
+			}
+
+			if len(repos) > 0 {
+				repo := repos[0]
+
+				totalAgents, _ := repo["total_agents"].(int)
+				if totalAgents != tt.wantTotalAgents {
+					t.Errorf("total_agents = %d, want %d", totalAgents, tt.wantTotalAgents)
+				}
+
+				workerCount, _ := repo["worker_count"].(int)
+				if workerCount != tt.wantWorkerCount {
+					t.Errorf("worker_count = %d, want %d", workerCount, tt.wantWorkerCount)
+				}
+
+				// PR #338 should add core_agents and worker_names fields
+				// When merged, these assertions become active
+				if coreAgents, ok := repo["core_agents"]; ok {
+					coreList, ok := coreAgents.([]map[string]string)
+					if !ok {
+						t.Errorf("core_agents should be []map[string]string, got %T", coreAgents)
+					}
+					expectedCoreCount := tt.wantTotalAgents - tt.wantWorkerCount
+					if len(coreList) != expectedCoreCount {
+						t.Errorf("core_agents count = %d, want %d", len(coreList), expectedCoreCount)
+					}
+				}
+
+				if workerNames, ok := repo["worker_names"]; ok {
+					namesList, ok := workerNames.([]string)
+					if !ok {
+						t.Errorf("worker_names should be []string, got %T", workerNames)
+					}
+					if len(namesList) != tt.wantWorkerCount {
+						t.Errorf("worker_names count = %d, want %d", len(namesList), tt.wantWorkerCount)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestHandleListReposSimpleFormat verifies backward compatibility of the simple
+// (non-rich) response format.
+func TestHandleListReposSimpleFormat(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("repo-a", &state.Repository{
+			GithubURL:   "https://github.com/test/repo-a",
+			TmuxSession: "mc-repo-a",
+			Agents:      make(map[string]state.Agent),
+		})
+		s.AddRepo("repo-b", &state.Repository{
+			GithubURL:   "https://github.com/test/repo-b",
+			TmuxSession: "mc-repo-b",
+			Agents:      make(map[string]state.Agent),
+		})
+	})
+	defer cleanup()
+
+	// Without rich=true, should return simple list of names
+	resp := d.handleListRepos(socket.Request{
+		Command: "list_repos",
+	})
+
+	if !resp.Success {
+		t.Fatalf("handleListRepos() failed: %s", resp.Error)
+	}
+
+	names, ok := resp.Data.([]string)
+	if !ok {
+		t.Fatalf("Expected []string for simple format, got %T", resp.Data)
+	}
+
+	if len(names) != 2 {
+		t.Errorf("Expected 2 repo names, got %d", len(names))
+	}
+}
