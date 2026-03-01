@@ -14,12 +14,18 @@ import (
 type AgentType string
 
 const (
-	TypeSupervisor AgentType = "supervisor"
-	TypeWorker     AgentType = "worker"
-	TypeMergeQueue AgentType = "merge-queue"
-	TypeWorkspace  AgentType = "workspace"
-	TypeReview     AgentType = "review"
+	TypeSupervisor      AgentType = "supervisor"
+	TypeWorker          AgentType = "worker"
+	TypeMergeQueue      AgentType = "merge-queue"
+	TypeWorkspace       AgentType = "workspace"
+	TypeReview          AgentType = "review"
+	TypeReviewRoadmap   AgentType = "review-roadmap"
+	TypeReviewSecurity  AgentType = "review-security"
+	TypeReviewQuality   AgentType = "review-quality"
 )
+
+// ReviewSubTypes lists the focused review agent types used for parallel reviews.
+var ReviewSubTypes = []AgentType{TypeReviewRoadmap, TypeReviewSecurity, TypeReviewQuality}
 
 // Embedded default prompts
 //
@@ -38,6 +44,15 @@ var defaultWorkspacePrompt string
 //go:embed review.md
 var defaultReviewPrompt string
 
+//go:embed review-roadmap.md
+var defaultReviewRoadmapPrompt string
+
+//go:embed review-security.md
+var defaultReviewSecurityPrompt string
+
+//go:embed review-quality.md
+var defaultReviewQualityPrompt string
+
 // GetDefaultPrompt returns the default prompt for the given agent type
 func GetDefaultPrompt(agentType AgentType) string {
 	switch agentType {
@@ -51,6 +66,12 @@ func GetDefaultPrompt(agentType AgentType) string {
 		return defaultWorkspacePrompt
 	case TypeReview:
 		return defaultReviewPrompt
+	case TypeReviewRoadmap:
+		return defaultReviewRoadmapPrompt
+	case TypeReviewSecurity:
+		return defaultReviewSecurityPrompt
+	case TypeReviewQuality:
+		return defaultReviewQualityPrompt
 	default:
 		return ""
 	}
@@ -71,6 +92,12 @@ func LoadCustomPrompt(repoPath string, agentType AgentType) (string, error) {
 		filename = "WORKSPACE.md"
 	case TypeReview:
 		filename = "REVIEW.md"
+	case TypeReviewRoadmap:
+		filename = "REVIEW-ROADMAP.md"
+	case TypeReviewSecurity:
+		filename = "REVIEW-SECURITY.md"
+	case TypeReviewQuality:
+		filename = "REVIEW-QUALITY.md"
 	default:
 		return "", fmt.Errorf("unknown agent type: %s", agentType)
 	}

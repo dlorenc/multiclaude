@@ -3678,7 +3678,7 @@ func (c *CLI) reviewPR(args []string) error {
 	}
 
 	prNumber := parts[4]
-	fmt.Printf("Reviewing PR #%s\n", prNumber)
+	prFullURL := fmt.Sprintf("https://github.com/%s/%s/pull/%s", parts[1], parts[2], prNumber)
 
 	// Determine repository from flag or current context
 	flags, _ := ParseFlags(args[1:])
@@ -3687,16 +3687,10 @@ func (c *CLI) reviewPR(args []string) error {
 		return errors.NotInRepo()
 	}
 
-	// Generate review agent name
-	reviewerName := fmt.Sprintf("review-%s", prNumber)
-
-	fmt.Printf("Creating review agent '%s' in repo '%s'\n", reviewerName, repoName)
-
 	// Get repository path
 	repoPath := c.paths.RepoDir(repoName)
 
 	// Fetch the PR using GitHub's PR refs - this works for both same-repo and fork PRs
-	// The refs/pull/<number>/head ref always exists and points to the PR's head commit
 	fmt.Printf("Fetching PR #%s...\n", prNumber)
 	prRef := fmt.Sprintf("refs/pull/%s/head", prNumber)
 	localRef := fmt.Sprintf("refs/multiclaude/pr-%s", prNumber)
@@ -3707,95 +3701,138 @@ func (c *CLI) reviewPR(args []string) error {
 			WithSuggestion("ensure the PR exists and you have access to the repository")
 	}
 
-	// Create worktree for review
-	wt := worktree.NewManager(repoPath)
-	wtPath := c.paths.AgentWorktree(repoName, reviewerName)
-	reviewBranch := fmt.Sprintf("review/%s", reviewerName)
-
-	fmt.Printf("Creating worktree at: %s\n", wtPath)
-	if err := wt.CreateNewBranch(wtPath, reviewBranch, localRef); err != nil {
-		return fmt.Errorf("failed to create worktree: %w", err)
-	}
-
 	// Get tmux session name
 	tmuxSession := sanitizeTmuxSessionName(repoName)
 
-	// Create tmux window for reviewer (detached so it doesn't switch focus)
-	fmt.Printf("Creating tmux window: %s\n", reviewerName)
-	cmd = exec.Command("tmux", "new-window", "-d", "-t", tmuxSession, "-n", reviewerName, "-c", wtPath)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to create tmux window: %w", err)
-	}
-
-	// Generate session ID for reviewer
-	reviewerSessionID, err := claude.GenerateSessionID()
-	if err != nil {
-		return fmt.Errorf("failed to generate reviewer session ID: %w", err)
-	}
-
-	// Write prompt file for reviewer
-	reviewerPromptFile, err := c.writePromptFile(repoPath, prompts.TypeReview, reviewerName)
-	if err != nil {
-		return fmt.Errorf("failed to write reviewer prompt: %w", err)
-	}
-
-	// Copy hooks configuration if it exists
-	if err := hooks.CopyConfig(repoPath, wtPath); err != nil {
-		fmt.Printf("Warning: failed to copy hooks config: %v\n", err)
-	}
-
-	// Start Claude in reviewer window with initial task (skip in test mode)
-	var reviewerPID int
+	// Resolve claude binary once (outside loop)
+	var claudeBinary string
 	if os.Getenv("MULTICLAUDE_TEST_MODE") != "1" {
-		// Resolve claude binary
-		claudeBinary, err := c.getClaudeBinary()
+		claudeBinary, err = c.getClaudeBinary()
 		if err != nil {
 			return fmt.Errorf("failed to resolve claude binary: %w", err)
 		}
-
-		fmt.Println("Starting Claude Code in reviewer window...")
-		initialMessage := fmt.Sprintf("Review PR #%s: https://github.com/%s/%s/pull/%s", prNumber, parts[1], parts[2], prNumber)
-		pid, err := c.startClaudeInTmux(claudeBinary, tmuxSession, reviewerName, wtPath, reviewerSessionID, reviewerPromptFile, repoName, initialMessage)
-		if err != nil {
-			return fmt.Errorf("failed to start reviewer Claude: %w", err)
-		}
-		reviewerPID = pid
-
-		// Set up output capture for reviewer
-		if err := c.setupOutputCapture(tmuxSession, reviewerName, repoName, reviewerName, "review"); err != nil {
-			fmt.Printf("Warning: failed to setup output capture for reviewer: %v\n", err)
-		}
 	}
 
-	// Register reviewer with daemon
-	client := socket.NewClient(c.paths.DaemonSock)
-	resp, err := client.Send(socket.Request{
-		Command: "add_agent",
-		Args: map[string]interface{}{
-			"repo":          repoName,
-			"agent":         reviewerName,
-			"type":          "review",
-			"worktree_path": wtPath,
-			"tmux_window":   reviewerName,
-			"task":          fmt.Sprintf("Review PR #%s", prNumber),
-			"session_id":    reviewerSessionID,
-			"pid":           reviewerPID,
+	// Spawn parallel review agents - one per focus area
+	type reviewerInfo struct {
+		name      string
+		agentType prompts.AgentType
+		focus     string
+	}
+	reviewers := []reviewerInfo{
+		{
+			name:      fmt.Sprintf("review-%s-roadmap", prNumber),
+			agentType: prompts.TypeReviewRoadmap,
+			focus:     "FOCUS: Roadmap alignment and scope validation",
 		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to register reviewer: %w", err)
+		{
+			name:      fmt.Sprintf("review-%s-security", prNumber),
+			agentType: prompts.TypeReviewSecurity,
+			focus:     "FOCUS: Security vulnerabilities and correctness bugs",
+		},
+		{
+			name:      fmt.Sprintf("review-%s-quality", prNumber),
+			agentType: prompts.TypeReviewQuality,
+			focus:     "FOCUS: Code quality and maintainability",
+		},
 	}
-	if !resp.Success {
-		return fmt.Errorf("failed to register reviewer: %s", resp.Error)
+
+	fmt.Printf("Spawning %d parallel review agents for PR #%s in repo '%s'\n", len(reviewers), prNumber, repoName)
+
+	client := socket.NewClient(c.paths.DaemonSock)
+	wt := worktree.NewManager(repoPath)
+	var created []reviewerInfo
+
+	for _, r := range reviewers {
+		fmt.Printf("\n--- Setting up %s ---\n", r.name)
+
+		// Each reviewer gets its own worktree and branch
+		wtPath := c.paths.AgentWorktree(repoName, r.name)
+		reviewBranch := fmt.Sprintf("review/%s", r.name)
+
+		fmt.Printf("Creating worktree at: %s\n", wtPath)
+		if err := wt.CreateNewBranch(wtPath, reviewBranch, localRef); err != nil {
+			fmt.Printf("Warning: failed to create worktree for %s: %v (skipping)\n", r.name, err)
+			continue
+		}
+
+		// Create tmux window (detached so it doesn't switch focus)
+		cmd = exec.Command("tmux", "new-window", "-d", "-t", tmuxSession, "-n", r.name, "-c", wtPath)
+		if err := cmd.Run(); err != nil {
+			fmt.Printf("Warning: failed to create tmux window for %s: %v (skipping)\n", r.name, err)
+			continue
+		}
+
+		// Generate session ID
+		sessionID, err := claude.GenerateSessionID()
+		if err != nil {
+			fmt.Printf("Warning: failed to generate session ID for %s: %v (skipping)\n", r.name, err)
+			continue
+		}
+
+		// Write focused prompt file
+		promptFile, err := c.writePromptFile(repoPath, r.agentType, r.name)
+		if err != nil {
+			fmt.Printf("Warning: failed to write prompt for %s: %v (skipping)\n", r.name, err)
+			continue
+		}
+
+		// Copy hooks configuration if it exists
+		if err := hooks.CopyConfig(repoPath, wtPath); err != nil {
+			fmt.Printf("Warning: failed to copy hooks config for %s: %v\n", r.name, err)
+		}
+
+		// Start Claude with focused initial message
+		var pid int
+		if claudeBinary != "" {
+			initialMessage := fmt.Sprintf("Review PR #%s: %s - %s", prNumber, prFullURL, r.focus)
+			pid, err = c.startClaudeInTmux(claudeBinary, tmuxSession, r.name, wtPath, sessionID, promptFile, repoName, initialMessage)
+			if err != nil {
+				fmt.Printf("Warning: failed to start Claude for %s: %v (skipping)\n", r.name, err)
+				continue
+			}
+
+			if err := c.setupOutputCapture(tmuxSession, r.name, repoName, r.name, "review"); err != nil {
+				fmt.Printf("Warning: failed to setup output capture for %s: %v\n", r.name, err)
+			}
+		}
+
+		// Register with daemon
+		resp, err := client.Send(socket.Request{
+			Command: "add_agent",
+			Args: map[string]interface{}{
+				"repo":          repoName,
+				"agent":         r.name,
+				"type":          "review",
+				"worktree_path": wtPath,
+				"tmux_window":   r.name,
+				"task":          fmt.Sprintf("Review PR #%s (%s)", prNumber, r.focus),
+				"session_id":    sessionID,
+				"pid":           pid,
+			},
+		})
+		if err != nil {
+			fmt.Printf("Warning: failed to register %s: %v\n", r.name, err)
+			continue
+		}
+		if !resp.Success {
+			fmt.Printf("Warning: failed to register %s: %s\n", r.name, resp.Error)
+			continue
+		}
+
+		created = append(created, r)
+	}
+
+	if len(created) == 0 {
+		return fmt.Errorf("failed to create any review agents for PR #%s", prNumber)
 	}
 
 	fmt.Println()
-	fmt.Println("✓ Review agent created successfully!")
-	fmt.Printf("  Name: %s\n", reviewerName)
-	fmt.Printf("  Branch: %s\n", reviewBranch)
-	fmt.Printf("  Worktree: %s\n", wtPath)
-	fmt.Printf("\nAttach to reviewer: tmux select-window -t %s:%s\n", tmuxSession, reviewerName)
-	fmt.Printf("Or use: multiclaude attach %s\n", reviewerName)
+	fmt.Printf("Parallel review launched for PR #%s (%d/%d agents created)\n", prNumber, len(created), len(reviewers))
+	for _, r := range created {
+		fmt.Printf("  %s - %s\n", r.name, r.focus)
+	}
+	fmt.Printf("\nAttach to a reviewer: multiclaude attach <name>\n")
 
 	return nil
 }

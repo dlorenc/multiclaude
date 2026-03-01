@@ -482,45 +482,60 @@ Spawn a review agent when:
 multiclaude review https://github.com/owner/repo/pull/123
 ```
 
-This will:
-1. Create a worktree with the PR branch checked out
-2. Start a Claude instance with the review prompt
-3. The review agent will analyze the code and post comments
+This will spawn 3 parallel review agents, each in its own worktree:
+1. **Roadmap reviewer** (`review-123-roadmap`) - checks alignment with ROADMAP.md and scope validation
+2. **Security reviewer** (`review-123-security`) - checks for vulnerabilities and correctness bugs
+3. **Quality reviewer** (`review-123-quality`) - checks code style, maintainability, and test coverage
+
+All 3 run concurrently and report results independently.
 
 ### What Review Agents Do
 
-Review agents:
-- Read the PR diff using `gh pr diff <number>`
-- Analyze the changed code for issues
-- Post comments on the PR (non-blocking by default)
-- Mark critical issues as `[BLOCKING]`
-- Send you a summary message when done
+Reviews are parallelized: `multiclaude review` spawns 3 focused review agents simultaneously:
 
-### Interpreting Review Summaries
+| Agent | Focus | Message Prefix |
+|-------|-------|---------------|
+| `review-<N>-roadmap` | Roadmap alignment, scope validation | `Roadmap review complete` |
+| `review-<N>-security` | Security vulnerabilities, correctness bugs | `Security review complete` |
+| `review-<N>-quality` | Code quality, style, maintainability | `Quality review complete` |
 
-When a review agent completes, you'll receive a message like:
+Each agent:
+- Reads the PR diff using `gh pr diff <number>`
+- Analyzes only their specific focus area
+- Posts comments on the PR (non-blocking by default, `[BLOCKING]` for critical issues)
+- Sends you a focused summary message when done
 
-**Safe to merge:**
-> Review complete for PR #123. Found 0 blocking issues, 3 non-blocking suggestions. Safe to merge.
+### Interpreting Parallel Review Summaries
 
-**Needs fixes:**
-> Review complete for PR #123. Found 2 blocking issues: SQL injection in handler.go, missing auth check in api.go. Recommend spawning fix worker before merge.
+You'll receive **3 separate messages** for each reviewed PR. Wait for all 3 before making a merge decision.
 
-### Handling Review Results
+**Roadmap reviewer:**
+> Roadmap review complete for PR #123. PASS: Aligns with roadmap.
 
-Based on the summary:
+> Roadmap review complete for PR #123. BLOCKING: Roadmap violation - implements notification system (out of scope).
 
-**If 0 blocking issues:**
-- Proceed with merge (assuming other conditions are met)
-- Non-blocking suggestions are informational
+**Security reviewer:**
+> Security review complete for PR #123. Found 0 blocking issues. Found 1 non-blocking observation.
 
-**If blocking issues found:**
-1. Spawn a worker to fix the issues:
+> Security review complete for PR #123. Found 2 blocking issues: SQL injection in handler.go, missing auth check in api.go.
+
+**Quality reviewer:**
+> Quality review complete for PR #123. Found 5 suggestions, 0 blocking quality issues. Overall assessment: clean.
+
+### Handling Parallel Review Results
+
+**Merge decision**: A PR is safe to merge when ALL 3 reviewers report 0 blocking issues.
+
+If any reviewer reports blocking issues:
+1. Aggregate the blocking issues from all reviewers
+2. Spawn a worker to fix them:
    ```bash
-   multiclaude work "Fix blocking issues from review: [list issues]" --branch <pr-branch>
+   multiclaude work "Fix blocking issues from review: [list all blocking issues from all reviewers]" --branch <pr-branch>
    ```
-2. After the fix PR is created, spawn another review if needed
-3. Once all blocking issues are resolved, proceed with merge
+3. After the fix PR is created, spawn another review if needed
+4. Once all blocking issues are resolved, proceed with merge
+
+**Partial results**: If only some reviewers have reported back, wait for the rest before merging. If a reviewer seems stuck (no response after a long time), you can proceed with the available results and note the gap.
 
 ### Review vs Reviewer
 

@@ -18,6 +18,9 @@ func TestGetDefaultPrompt(t *testing.T) {
 		{"merge-queue", TypeMergeQueue, false},
 		{"workspace", TypeWorkspace, false},
 		{"review", TypeReview, false},
+		{"review-roadmap", TypeReviewRoadmap, false},
+		{"review-security", TypeReviewSecurity, false},
+		{"review-quality", TypeReviewQuality, false},
 		{"unknown", AgentType("unknown"), true},
 	}
 
@@ -87,6 +90,59 @@ func TestGetDefaultPromptContent(t *testing.T) {
 	}
 	if !strings.Contains(reviewPrompt, "multiclaude agent complete") {
 		t.Error("review prompt should mention complete command")
+	}
+
+	// Verify review-roadmap prompt
+	roadmapPrompt := GetDefaultPrompt(TypeReviewRoadmap)
+	if !strings.Contains(roadmapPrompt, "roadmap alignment") {
+		t.Error("review-roadmap prompt should mention 'roadmap alignment'")
+	}
+	if !strings.Contains(roadmapPrompt, "ROADMAP.md") {
+		t.Error("review-roadmap prompt should reference ROADMAP.md")
+	}
+	if !strings.Contains(roadmapPrompt, "multiclaude agent complete") {
+		t.Error("review-roadmap prompt should mention complete command")
+	}
+
+	// Verify review-security prompt
+	securityPrompt := GetDefaultPrompt(TypeReviewSecurity)
+	if !strings.Contains(securityPrompt, "security") {
+		t.Error("review-security prompt should mention 'security'")
+	}
+	if !strings.Contains(securityPrompt, "[BLOCKING") {
+		t.Error("review-security prompt should mention blocking comment format")
+	}
+	if !strings.Contains(securityPrompt, "multiclaude agent complete") {
+		t.Error("review-security prompt should mention complete command")
+	}
+
+	// Verify review-quality prompt
+	qualityPrompt := GetDefaultPrompt(TypeReviewQuality)
+	if !strings.Contains(qualityPrompt, "code quality") {
+		t.Error("review-quality prompt should mention 'code quality'")
+	}
+	if !strings.Contains(qualityPrompt, "Non-Blocking") {
+		t.Error("review-quality prompt should default to non-blocking")
+	}
+	if !strings.Contains(qualityPrompt, "multiclaude agent complete") {
+		t.Error("review-quality prompt should mention complete command")
+	}
+}
+
+func TestReviewSubTypes(t *testing.T) {
+	// Verify ReviewSubTypes contains exactly the expected types
+	if len(ReviewSubTypes) != 3 {
+		t.Errorf("expected 3 review sub-types, got %d", len(ReviewSubTypes))
+	}
+	expected := map[AgentType]bool{
+		TypeReviewRoadmap:  true,
+		TypeReviewSecurity: true,
+		TypeReviewQuality:  true,
+	}
+	for _, st := range ReviewSubTypes {
+		if !expected[st] {
+			t.Errorf("unexpected review sub-type: %s", st)
+		}
 	}
 }
 
@@ -402,6 +458,9 @@ func TestGetPromptIncludesSlashCommandsForAllAgentTypes(t *testing.T) {
 		TypeMergeQueue,
 		TypeWorkspace,
 		TypeReview,
+		TypeReviewRoadmap,
+		TypeReviewSecurity,
+		TypeReviewQuality,
 	}
 
 	for _, agentType := range agentTypes {
