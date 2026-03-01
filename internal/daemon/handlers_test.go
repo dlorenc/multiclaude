@@ -1608,6 +1608,390 @@ func TestHandleRepairStateBasic(t *testing.T) {
 	}
 }
 
+// TestHandleRepairStateResponseFields verifies the enhanced repair response
+// includes agents_created and workspaces_created fields (PR #333).
+func TestHandleRepairStateResponseFields(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:   "https://github.com/test/repo",
+			TmuxSession: "nonexistent-session",
+			Agents:      make(map[string]state.Agent),
+		})
+	})
+	defer cleanup()
+
+	resp := d.handleRepairState(socket.Request{
+		Command: "repair_state",
+	})
+
+	if !resp.Success {
+		t.Fatalf("Expected success, got error: %s", resp.Error)
+	}
+
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatal("Expected map data in response")
+	}
+
+	// All four fields must be present
+	requiredFields := []string{"agents_removed", "issues_fixed", "agents_created", "workspaces_created"}
+	for _, field := range requiredFields {
+		if _, exists := data[field]; !exists {
+			t.Errorf("Response missing required field %q", field)
+		}
+	}
+}
+
+// TestHandleRepairStateNoTmuxSession verifies repair gracefully handles
+// repos with no tmux session (skips agent creation, no error).
+func TestHandleRepairStateNoTmuxSession(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("orphan-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/orphan",
+			TmuxSession:      "nonexistent-session-xyz",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+	})
+	defer cleanup()
+
+	resp := d.handleRepairState(socket.Request{
+		Command: "repair_state",
+	})
+
+	if !resp.Success {
+		t.Fatalf("Expected success, got error: %s", resp.Error)
+	}
+
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatal("Expected map data in response")
+	}
+
+	// With no tmux session, agents_created and workspaces_created should be 0
+	if created, ok := data["agents_created"].(int); ok && created != 0 {
+		t.Errorf("agents_created = %d, want 0 (no tmux session)", created)
+	}
+	if wsCreated, ok := data["workspaces_created"].(int); ok && wsCreated != 0 {
+		t.Errorf("workspaces_created = %d, want 0 (no tmux session)", wsCreated)
+	}
+}
+
+// TestHandleRepairStateIdempotent verifies that calling repair twice
+// produces the same result (no duplicate agents created).
+func TestHandleRepairStateIdempotent(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/repo",
+			TmuxSession:      "nonexistent-session",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+	})
+	defer cleanup()
+
+	// First repair
+	resp1 := d.handleRepairState(socket.Request{Command: "repair_state"})
+	if !resp1.Success {
+		t.Fatalf("First repair failed: %s", resp1.Error)
+	}
+
+	// Second repair should produce same result
+	resp2 := d.handleRepairState(socket.Request{Command: "repair_state"})
+	if !resp2.Success {
+		t.Fatalf("Second repair failed: %s", resp2.Error)
+	}
+
+	data1, _ := resp1.Data.(map[string]interface{})
+	data2, _ := resp2.Data.(map[string]interface{})
+
+	// Both runs should have same agents_removed (0 expected since no tmux session)
+	if data1["agents_removed"] != data2["agents_removed"] {
+		t.Errorf("agents_removed differs: first=%v, second=%v", data1["agents_removed"], data2["agents_removed"])
+	}
+	if data1["agents_created"] != data2["agents_created"] {
+		t.Errorf("agents_created differs: first=%v, second=%v", data1["agents_created"], data2["agents_created"])
+	}
+}
+
+// TestHandleRepairStateWithExistingAgents verifies repair doesn't recreate
+// agents that already exist.
+func TestHandleRepairStateWithExistingAgents(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/repo",
+			TmuxSession:      "nonexistent-session",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+		s.AddAgent("test-repo", "supervisor", state.Agent{
+			Type:       state.AgentTypeSupervisor,
+			TmuxWindow: "supervisor",
+			SessionID:  "existing-session",
+			PID:        99999,
+		})
+		s.AddAgent("test-repo", "merge-queue", state.Agent{
+			Type:       state.AgentTypeMergeQueue,
+			TmuxWindow: "merge-queue",
+			SessionID:  "existing-mq-session",
+			PID:        99998,
+		})
+		s.AddAgent("test-repo", "my-workspace", state.Agent{
+			Type:       state.AgentTypeWorkspace,
+			TmuxWindow: "my-workspace",
+			SessionID:  "existing-ws-session",
+			PID:        99997,
+		})
+	})
+	defer cleanup()
+
+	resp := d.handleRepairState(socket.Request{Command: "repair_state"})
+	if !resp.Success {
+		t.Fatalf("Expected success, got error: %s", resp.Error)
+	}
+
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatal("Expected map data in response")
+	}
+
+	// With no tmux session, existing agents get removed (session missing),
+	// but no new agents should be created (session also missing for creation)
+	if created, ok := data["agents_created"].(int); ok && created != 0 {
+		t.Errorf("agents_created = %d, want 0 (should not recreate with no tmux session)", created)
+	}
+	if wsCreated, ok := data["workspaces_created"].(int); ok && wsCreated != 0 {
+		t.Errorf("workspaces_created = %d, want 0 (should not recreate with no tmux session)", wsCreated)
+	}
+}
+
+// TestEnsureCoreAgentsNoSession verifies ensureCoreAgents returns 0
+// when the tmux session doesn't exist.
+func TestEnsureCoreAgentsNoSession(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/repo",
+			TmuxSession:      "nonexistent-session-abc",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+	})
+	defer cleanup()
+
+	created, err := d.ensureCoreAgents("test-repo")
+	if err != nil {
+		t.Fatalf("ensureCoreAgents returned error: %v", err)
+	}
+	if created != 0 {
+		t.Errorf("ensureCoreAgents created %d agents, want 0 (no tmux session)", created)
+	}
+}
+
+// TestEnsureCoreAgentsNonexistentRepo verifies ensureCoreAgents returns
+// an error for a repo that doesn't exist in state.
+func TestEnsureCoreAgentsNonexistentRepo(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, nil)
+	defer cleanup()
+
+	_, err := d.ensureCoreAgents("nonexistent-repo")
+	if err == nil {
+		t.Error("Expected error for nonexistent repo, got nil")
+	}
+}
+
+// TestEnsureDefaultWorkspaceNoSession verifies ensureDefaultWorkspace
+// returns false when the tmux session doesn't exist.
+func TestEnsureDefaultWorkspaceNoSession(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/repo",
+			TmuxSession:      "nonexistent-session-def",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+	})
+	defer cleanup()
+
+	created, err := d.ensureDefaultWorkspace("test-repo")
+	if err != nil {
+		t.Fatalf("ensureDefaultWorkspace returned error: %v", err)
+	}
+	if created {
+		t.Error("ensureDefaultWorkspace should return false when tmux session missing")
+	}
+}
+
+// TestEnsureDefaultWorkspaceAlreadyExists verifies ensureDefaultWorkspace
+// returns false when a workspace agent already exists.
+func TestEnsureDefaultWorkspaceAlreadyExists(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/repo",
+			TmuxSession:      "nonexistent-session-ghi",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+		s.AddAgent("test-repo", "existing-workspace", state.Agent{
+			Type:       state.AgentTypeWorkspace,
+			TmuxWindow: "existing-workspace",
+			SessionID:  "ws-session",
+		})
+	})
+	defer cleanup()
+
+	created, err := d.ensureDefaultWorkspace("test-repo")
+	if err != nil {
+		t.Fatalf("ensureDefaultWorkspace returned error: %v", err)
+	}
+	if created {
+		t.Error("ensureDefaultWorkspace should return false when workspace already exists")
+	}
+}
+
+// TestEnsureDefaultWorkspaceNonexistentRepo verifies ensureDefaultWorkspace
+// returns an error for a repo that doesn't exist in state.
+func TestEnsureDefaultWorkspaceNonexistentRepo(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, nil)
+	defer cleanup()
+
+	_, err := d.ensureDefaultWorkspace("nonexistent-repo")
+	if err == nil {
+		t.Error("Expected error for nonexistent repo, got nil")
+	}
+}
+
+// TestEnsureCoreAgentsSkipsExistingSupervisor verifies that existing agents
+// are not recreated.
+func TestEnsureCoreAgentsSkipsExistingSupervisor(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("test-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/repo",
+			TmuxSession:      "nonexistent-session-jkl",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+		s.AddAgent("test-repo", "supervisor", state.Agent{
+			Type:       state.AgentTypeSupervisor,
+			TmuxWindow: "supervisor",
+			SessionID:  "existing-supervisor-session",
+		})
+	})
+	defer cleanup()
+
+	created, err := d.ensureCoreAgents("test-repo")
+	if err != nil {
+		t.Fatalf("ensureCoreAgents returned error: %v", err)
+	}
+	// No tmux session so no new agents should be created (even though merge-queue is missing)
+	if created != 0 {
+		t.Errorf("ensureCoreAgents created %d agents, want 0 (no tmux session)", created)
+	}
+
+	// Verify supervisor still has original session ID
+	agent, exists := d.state.GetAgent("test-repo", "supervisor")
+	if !exists {
+		t.Fatal("Supervisor should still exist")
+	}
+	if agent.SessionID != "existing-supervisor-session" {
+		t.Errorf("Supervisor session ID changed from %q to %q", "existing-supervisor-session", agent.SessionID)
+	}
+}
+
+// TestEnsureCoreAgentsForkMode verifies that in fork mode, pr-shepherd
+// is checked instead of merge-queue.
+func TestEnsureCoreAgentsForkMode(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("fork-repo", &state.Repository{
+			GithubURL:        "https://github.com/test/fork",
+			TmuxSession:      "nonexistent-session-mno",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.MergeQueueConfig{Enabled: false},
+			PRShepherdConfig: state.DefaultPRShepherdConfig(),
+			ForkConfig: state.ForkConfig{
+				IsFork:        true,
+				UpstreamURL:   "https://github.com/upstream/repo",
+				UpstreamOwner: "upstream",
+				UpstreamRepo:  "repo",
+			},
+		})
+	})
+	defer cleanup()
+
+	// No tmux session, so nothing should be created, but no error either
+	created, err := d.ensureCoreAgents("fork-repo")
+	if err != nil {
+		t.Fatalf("ensureCoreAgents returned error: %v", err)
+	}
+	if created != 0 {
+		t.Errorf("ensureCoreAgents created %d agents, want 0 (no tmux session)", created)
+	}
+}
+
+// TestHandleRepairStateMultipleRepos verifies repair handles multiple repos.
+func TestHandleRepairStateMultipleRepos(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, func(s *state.State) {
+		s.AddRepo("repo-a", &state.Repository{
+			GithubURL:        "https://github.com/test/repo-a",
+			TmuxSession:      "nonexistent-a",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+		s.AddRepo("repo-b", &state.Repository{
+			GithubURL:        "https://github.com/test/repo-b",
+			TmuxSession:      "nonexistent-b",
+			Agents:           make(map[string]state.Agent),
+			MergeQueueConfig: state.DefaultMergeQueueConfig(),
+		})
+	})
+	defer cleanup()
+
+	resp := d.handleRepairState(socket.Request{Command: "repair_state"})
+	if !resp.Success {
+		t.Fatalf("Expected success, got error: %s", resp.Error)
+	}
+
+	// Should succeed without panics or errors for multiple repos
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatal("Expected map data in response")
+	}
+
+	// Verify all fields present
+	for _, field := range []string{"agents_removed", "issues_fixed", "agents_created", "workspaces_created"} {
+		if _, exists := data[field]; !exists {
+			t.Errorf("Response missing field %q", field)
+		}
+	}
+}
+
+// TestHandleRepairStateEmptyState verifies repair succeeds with no repos.
+func TestHandleRepairStateEmptyState(t *testing.T) {
+	d, cleanup := setupTestDaemonWithState(t, nil)
+	defer cleanup()
+
+	resp := d.handleRepairState(socket.Request{Command: "repair_state"})
+	if !resp.Success {
+		t.Fatalf("Expected success with empty state, got error: %s", resp.Error)
+	}
+
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatal("Expected map data in response")
+	}
+
+	// All counts should be 0
+	for _, field := range []string{"agents_removed", "issues_fixed", "agents_created", "workspaces_created"} {
+		val, exists := data[field]
+		if !exists {
+			t.Errorf("Response missing field %q", field)
+			continue
+		}
+		if v, ok := val.(int); ok && v != 0 {
+			t.Errorf("%s = %d, want 0 (empty state)", field, v)
+		}
+	}
+}
+
 // TestHandleTaskHistoryTableDriven tests handleTaskHistory
 func TestHandleTaskHistoryTableDriven(t *testing.T) {
 	tests := []struct {
