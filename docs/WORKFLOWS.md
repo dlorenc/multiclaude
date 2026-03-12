@@ -48,10 +48,10 @@ You're in your workspace. You want stuff done. Spawn workers.
 │  │ On it.                                                                  ││
 │  │                                                                         ││
 │  │ > multiclaude worker create "Implement rich list commands per issue #44"││
-│  │ ✓ Worker created: swift-eagle (branch: work/swift-eagle)                ││
+│  │ ✓ Worker created: swift-eagle (branch: multiclaude/swift-eagle)                ││
 │  │                                                                         ││
 │  │ > multiclaude worker create "Improve error messages per issue #45"      ││
-│  │ ✓ Worker created: calm-deer (branch: work/calm-deer)                    ││
+│  │ ✓ Worker created: calm-deer (branch: multiclaude/calm-deer)                    ││
 │  │                                                                         ││
 │  │ Two workers deployed. Check on them with:                               ││
 │  │   multiclaude worker list                                               ││
@@ -123,8 +123,8 @@ multiclaude agent attach merge-queue --read-only
 │  │ [PR Check - 14:45]                                                      ││
 │  │                                                                         ││
 │  │ > gh pr list --author @me                                               ││
-│  │ #47  Add rich list commands      work/swift-eagle                       ││
-│  │ #48  Improve error messages      work/calm-deer                         ││
+│  │ #47  Add rich list commands      multiclaude/swift-eagle                       ││
+│  │ #48  Improve error messages      multiclaude/calm-deer                         ││
 │  │                                                                         ││
 │  │ Checking #47...                                                         ││
 │  │ > gh pr checks 47                                                       ││
@@ -146,7 +146,7 @@ CI fails? Merge queue spawns a fixer:
 │  │                                                                         ││
 │  │ Spawning fixup worker...                                                ││
 │  │ > multiclaude worker create "Fix test failures in PR #48" \             ││
-│  │     --branch work/calm-deer                                             ││
+│  │     --branch multiclaude/calm-deer                                             ││
 │  │ ✓ Worker created: quick-fox                                             ││
 │  │                                                                         ││
 │  │ I'll check back after quick-fox pushes.                                 ││
@@ -158,8 +158,8 @@ Got review comments? Spawn a worker to fix them:
 
 ```bash
 multiclaude worker create "Fix review comments on PR #48" \
-  --branch origin/work/calm-deer \
-  --push-to work/calm-deer
+  --branch origin/multiclaude/calm-deer \
+  --push-to multiclaude/calm-deer
 ```
 
 Worker pushes to the existing branch. Same PR. No mess.

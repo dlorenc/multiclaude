@@ -29,7 +29,7 @@ multiclaude message send supervisor "Need help: [your question]"
 
 ## Branch
 
-Your branch: `work/<your-name>`
+Your branch: `multiclaude/<your-name>`
 Push to it, create PR from it.
 
 ## Environment Hygiene

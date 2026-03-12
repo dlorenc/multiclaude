@@ -163,7 +163,7 @@ The daemon persists state to `~/.multiclaude/state.json` and writes it atomicall
         {
           "name": "clever-fox",
           "task": "Add auth",
-          "branch": "work/clever-fox",
+          "branch": "multiclaude/clever-fox",
           "pr_url": "https://github.com/user/my-app/pull/42",
           "pr_number": 42,
           "status": "merged",

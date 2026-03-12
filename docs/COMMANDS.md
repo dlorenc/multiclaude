@@ -49,7 +49,7 @@ Workers do the grunt work. Give them a task, they make a PR.
 ```bash
 multiclaude worker create "task description"        # Spawn a worker
 multiclaude worker create "task" --branch feature   # Start from a specific branch
-multiclaude worker create "Fix tests" --branch origin/work/fox --push-to work/fox  # Iterate on existing PR
+multiclaude worker create "Fix tests" --branch origin/multiclaude/fox --push-to multiclaude/fox  # Iterate on existing PR
 multiclaude worker list                      # Who's working?
 multiclaude worker rm <name>                 # Fire this one
 ```
