@@ -149,7 +149,7 @@ git status  # Check for uncommitted work
 # Option 2: Save work and remove worker
 cd ~/.multiclaude/wts/<repo>/<worker-name>
 git stash  # or: git add . && git commit -m "WIP"
-git push -u origin work/<worker-name>
+git push -u origin multiclaude/<worker-name>
 multiclaude worker rm <worker-name>
 
 # Option 3: Force remove (lose uncommitted work)
@@ -375,7 +375,7 @@ ls ~/.multiclaude/messages/<repo>/
 # Compare with agents in state.json
 
 # Orphaned branches
-git -C ~/.multiclaude/repos/<repo> branch | grep work/
+git -C ~/.multiclaude/repos/<repo> branch | grep multiclaude/
 ```
 
 ### Check Process Status

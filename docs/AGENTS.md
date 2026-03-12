@@ -67,7 +67,7 @@ This is the most complex agent with multiple responsibilities:
 ### 3. Worker (`internal/templates/agent-templates/worker.md`)
 
 **Role**: Execute specific tasks and create PRs
-**Worktree**: Isolated branch (`work/<worker-name>`)
+**Worktree**: Isolated branch (`multiclaude/<worker-name>`)
 **Lifecycle**: Ephemeral (cleaned up after completion)
 
 Workers are the "muscle" of the system. They:
