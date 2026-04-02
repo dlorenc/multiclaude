@@ -516,9 +516,10 @@ func (d *Daemon) worktreeRefreshLoop() {
 	}
 }
 
-// refreshWorktrees syncs worker worktrees that are behind main
+// refreshWorktrees syncs worker and workspace worktrees with main branch,
+// and updates refs for persistent agents sharing the main checkout.
 func (d *Daemon) refreshWorktrees() {
-	d.logger.Debug("Checking worker worktrees for refresh")
+	d.logger.Debug("Checking worktrees for refresh")
 
 	repos := d.state.GetAllRepos()
 	for repoName, repo := range repos {
@@ -544,21 +545,38 @@ func (d *Daemon) refreshWorktrees() {
 			continue
 		}
 
-		// Fetch from remote to have latest state
+		// Fetch from remote to have latest state.
+		// This also satisfies persistent agents sharing the main checkout —
+		// they only need updated refs, not working tree changes.
 		if err := wt.FetchRemote(remote); err != nil {
 			d.logger.Debug("Could not fetch from remote for %s: %v", repoName, err)
 			continue
 		}
 
-		// Check each worker agent's worktree
+		// Log that persistent agents got their refs updated via the fetch above
 		for agentName, agent := range repo.Agents {
-			// Only refresh worker worktrees
-			if agent.Type != state.AgentTypeWorker {
+			if agent.Type == state.AgentTypeMergeQueue ||
+				agent.Type == state.AgentTypePRShepherd ||
+				agent.Type == state.AgentTypeGenericPersistent {
+				d.logger.Debug("Refs updated for persistent agent %s/%s via fetch", repoName, agentName)
+			}
+		}
+
+		// Refresh worktrees for workers and workspace agents
+		for agentName, agent := range repo.Agents {
+			// Only refresh agents that have their own worktrees (workers + workspace)
+			if agent.Type != state.AgentTypeWorker && agent.Type != state.AgentTypeWorkspace {
 				continue
 			}
 
 			// Skip if worktree path is empty
 			if agent.WorktreePath == "" {
+				continue
+			}
+
+			// Skip if worktree path is the repo dir itself (shared checkout, not a separate worktree)
+			if agent.WorktreePath == repoPath {
+				d.logger.Debug("Skipping refresh for %s/%s: shares main checkout", repoName, agentName)
 				continue
 			}
 
