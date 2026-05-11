@@ -20,6 +20,7 @@ type Paths struct {
 	OutputDir       string // output/
 	ClaudeConfigDir string // claude-config/
 	ArchiveDir      string // archive/ (for paused work)
+	GlobalAgentsDir string // agents/ (global agent definitions)
 }
 
 // DefaultPaths returns the default paths for multiclaude
@@ -43,6 +44,7 @@ func DefaultPaths() (*Paths, error) {
 		OutputDir:       filepath.Join(root, "output"),
 		ClaudeConfigDir: filepath.Join(root, "claude-config"),
 		ArchiveDir:      filepath.Join(root, "archive"),
+		GlobalAgentsDir: filepath.Join(root, "agents"),
 	}, nil
 }
 
@@ -56,9 +58,13 @@ func (p *Paths) EnsureDirectories() error {
 		p.OutputDir,
 		p.ClaudeConfigDir,
 		p.ArchiveDir,
+		p.GlobalAgentsDir,
 	}
 
 	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
@@ -142,6 +148,7 @@ func NewTestPaths(tmpDir string) *Paths {
 		OutputDir:       filepath.Join(tmpDir, "output"),
 		ClaudeConfigDir: filepath.Join(tmpDir, "claude-config"),
 		ArchiveDir:      filepath.Join(tmpDir, "archive"),
+		GlobalAgentsDir: filepath.Join(tmpDir, "agents"),
 	}
 }
 

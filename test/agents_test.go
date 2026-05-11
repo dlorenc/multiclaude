@@ -174,7 +174,7 @@ func TestAgentDefinitionMerging(t *testing.T) {
 	}
 
 	// Create reader and read all definitions
-	reader := agents.NewReader(localAgentsDir, repoPath)
+	reader := agents.NewReader("", localAgentsDir, repoPath)
 	definitions, err := reader.ReadAllDefinitions()
 	if err != nil {
 		t.Fatalf("Failed to read all definitions: %v", err)
@@ -576,7 +576,7 @@ func TestAgentDefinitionsSentToSupervisor(t *testing.T) {
 	}
 
 	// Read definitions to verify they can be merged
-	reader := agents.NewReader(agentsDir, repoPath)
+	reader := agents.NewReader("", agentsDir, repoPath)
 	definitions, err := reader.ReadAllDefinitions()
 	if err != nil {
 		t.Fatalf("Failed to read definitions: %v", err)

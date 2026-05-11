@@ -2435,7 +2435,7 @@ func (c *CLI) listAgentDefinitions(args []string) error {
 	repoPath := c.paths.RepoDir(repoName)
 
 	// Read and merge agent definitions
-	reader := agents.NewReader(localAgentsDir, repoPath)
+	reader := agents.NewReader(c.paths.GlobalAgentsDir, localAgentsDir, repoPath)
 	defs, err := reader.ReadAllDefinitions()
 	if err != nil {
 		return errors.Wrap(errors.CategoryRuntime, "failed to read agent definitions", err)
@@ -5686,7 +5686,7 @@ func (c *CLI) savePromptToFile(agentName, promptText string) (string, error) {
 // Returns the prompt content or an error if not found.
 func (c *CLI) getAgentDefinition(repoName, repoPath, agentDefName string) (string, error) {
 	localAgentsDir := c.paths.RepoAgentsDir(repoName)
-	reader := agents.NewReader(localAgentsDir, repoPath)
+	reader := agents.NewReader(c.paths.GlobalAgentsDir, localAgentsDir, repoPath)
 	definitions, err := reader.ReadAllDefinitions()
 	if err != nil {
 		return "", fmt.Errorf("failed to read agent definitions: %w", err)
