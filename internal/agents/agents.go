@@ -29,18 +29,24 @@ type Definition struct {
 type DefinitionSource string
 
 const (
+	// SourceGlobal indicates the definition came from ~/.multiclaude/agents/
+	SourceGlobal DefinitionSource = "global"
+
 	// SourceLocal indicates the definition came from ~/.multiclaude/repos/<repo>/agents/
 	SourceLocal DefinitionSource = "local"
 
 	// SourceRepo indicates the definition came from <repo>/.multiclaude/agents/
 	SourceRepo DefinitionSource = "repo"
 
-	// SourceMerged indicates the definition is a merge of local (base) and repo (custom) content
+	// SourceMerged indicates the definition is a merge of global/local (base) and repo (custom) content
 	SourceMerged DefinitionSource = "merged"
 )
 
 // Reader reads agent definitions from the filesystem.
 type Reader struct {
+	// globalAgentsDir is ~/.multiclaude/agents/
+	globalAgentsDir string
+
 	// localAgentsDir is ~/.multiclaude/repos/<repo>/agents/
 	localAgentsDir string
 
@@ -49,18 +55,25 @@ type Reader struct {
 }
 
 // NewReader creates a new agent definition reader.
+// globalAgentsDir is the path to ~/.multiclaude/agents/
 // localAgentsDir is the path to ~/.multiclaude/repos/<repo>/agents/
 // repoPath is the path to the cloned repository (will look for .multiclaude/agents/ inside)
-func NewReader(localAgentsDir, repoPath string) *Reader {
+func NewReader(globalAgentsDir, localAgentsDir, repoPath string) *Reader {
 	repoAgentsDir := ""
 	if repoPath != "" {
 		repoAgentsDir = filepath.Join(repoPath, ".multiclaude", "agents")
 	}
 
 	return &Reader{
-		localAgentsDir: localAgentsDir,
-		repoAgentsDir:  repoAgentsDir,
+		globalAgentsDir: globalAgentsDir,
+		localAgentsDir:  localAgentsDir,
+		repoAgentsDir:   repoAgentsDir,
 	}
+}
+
+// ReadGlobalDefinitions reads agent definitions from ~/.multiclaude/agents/*.md
+func (r *Reader) ReadGlobalDefinitions() ([]Definition, error) {
+	return readDefinitionsFromDir(r.globalAgentsDir, SourceGlobal)
 }
 
 // ReadLocalDefinitions reads agent definitions from ~/.multiclaude/repos/<repo>/agents/*.md
@@ -77,10 +90,16 @@ func (r *Reader) ReadRepoDefinitions() ([]Definition, error) {
 	return readDefinitionsFromDir(r.repoAgentsDir, SourceRepo)
 }
 
-// ReadAllDefinitions reads and merges definitions from both local and repo directories.
-// Checked-in repo definitions win over local definitions on filename conflict.
+// ReadAllDefinitions reads and merges definitions from global, local, and repo directories.
+// Resolution order (lowest to highest priority): global → local → repo.
+// When a higher-priority definition has the same name, its content is appended to the base.
 // Returns definitions sorted alphabetically by name.
 func (r *Reader) ReadAllDefinitions() ([]Definition, error) {
+	globalDefs, err := r.ReadGlobalDefinitions()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read global definitions: %w", err)
+	}
+
 	localDefs, err := r.ReadLocalDefinitions()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read local definitions: %w", err)
@@ -91,7 +110,9 @@ func (r *Reader) ReadAllDefinitions() ([]Definition, error) {
 		return nil, fmt.Errorf("failed to read repo definitions: %w", err)
 	}
 
-	return MergeDefinitions(localDefs, repoDefs), nil
+	// Layer: global is base, local layers on top, then repo on top of that.
+	withLocal := MergeDefinitions(globalDefs, localDefs)
+	return MergeDefinitions(withLocal, repoDefs), nil
 }
 
 // MergeDefinitions merges local and repo definitions.

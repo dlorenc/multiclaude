@@ -46,7 +46,7 @@ Reviews pull requests.
 		t.Fatal(err)
 	}
 
-	reader := NewReader(localAgentsDir, "")
+	reader := NewReader("", localAgentsDir, "")
 	defs, err := reader.ReadLocalDefinitions()
 	if err != nil {
 		t.Fatalf("ReadLocalDefinitions failed: %v", err)
@@ -105,7 +105,7 @@ A team-specific automation bot.
 		t.Fatal(err)
 	}
 
-	reader := NewReader("", repoPath)
+	reader := NewReader("", "", repoPath)
 	defs, err := reader.ReadRepoDefinitions()
 	if err != nil {
 		t.Fatalf("ReadRepoDefinitions failed: %v", err)
@@ -131,7 +131,7 @@ func TestReadRepoDefinitionsNonExistent(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	reader := NewReader("", tmpDir)
+	reader := NewReader("", "", tmpDir)
 	defs, err := reader.ReadRepoDefinitions()
 	if err != nil {
 		t.Fatalf("ReadRepoDefinitions should not fail for non-existent directory: %v", err)
@@ -287,7 +287,7 @@ func TestReadAllDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reader := NewReader(localAgentsDir, repoPath)
+	reader := NewReader("", localAgentsDir, repoPath)
 	defs, err := reader.ReadAllDefinitions()
 	if err != nil {
 		t.Fatalf("ReadAllDefinitions failed: %v", err)
@@ -400,8 +400,152 @@ func TestParseDescription(t *testing.T) {
 	}
 }
 
+func TestReadGlobalDefinitions(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "agents-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	globalAgentsDir := filepath.Join(tmpDir, "agents")
+	if err := os.MkdirAll(globalAgentsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	globalContent := `# Global Worker
+
+A global worker definition.
+`
+	if err := os.WriteFile(filepath.Join(globalAgentsDir, "worker.md"), []byte(globalContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	reader := NewReader(globalAgentsDir, "", "")
+	defs, err := reader.ReadGlobalDefinitions()
+	if err != nil {
+		t.Fatalf("ReadGlobalDefinitions failed: %v", err)
+	}
+
+	if len(defs) != 1 {
+		t.Fatalf("expected 1 definition, got %d", len(defs))
+	}
+	if defs[0].Name != "worker" {
+		t.Errorf("expected name worker, got %s", defs[0].Name)
+	}
+	if defs[0].Source != SourceGlobal {
+		t.Errorf("expected source global, got %s", defs[0].Source)
+	}
+}
+
+func TestReadAllDefinitionsThreeLayers(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "agents-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	globalAgentsDir := filepath.Join(tmpDir, "agents")
+	if err := os.MkdirAll(globalAgentsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	localAgentsDir := filepath.Join(tmpDir, "repos", "myrepo", "agents")
+	if err := os.MkdirAll(localAgentsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	repoPath := filepath.Join(tmpDir, "repo")
+	repoAgentsDir := filepath.Join(repoPath, ".multiclaude", "agents")
+	if err := os.MkdirAll(repoAgentsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Global: worker + global-only
+	if err := os.WriteFile(filepath.Join(globalAgentsDir, "worker.md"), []byte("global worker"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalAgentsDir, "global-only.md"), []byte("global only"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local: worker (overrides global) + local-only
+	if err := os.WriteFile(filepath.Join(localAgentsDir, "worker.md"), []byte("local worker"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localAgentsDir, "local-only.md"), []byte("local only"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Repo: worker (overrides local+global) + repo-only
+	if err := os.WriteFile(filepath.Join(repoAgentsDir, "worker.md"), []byte("repo worker"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoAgentsDir, "repo-only.md"), []byte("repo only"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	reader := NewReader(globalAgentsDir, localAgentsDir, repoPath)
+	defs, err := reader.ReadAllDefinitions()
+	if err != nil {
+		t.Fatalf("ReadAllDefinitions failed: %v", err)
+	}
+
+	if len(defs) != 4 {
+		t.Fatalf("expected 4 definitions (worker, global-only, local-only, repo-only), got %d", len(defs))
+	}
+
+	defMap := make(map[string]Definition)
+	for _, def := range defs {
+		defMap[def.Name] = def
+	}
+
+	// Worker should be merged across all three layers
+	worker, ok := defMap["worker"]
+	if !ok {
+		t.Fatal("worker not found")
+	}
+	if worker.Source != SourceMerged {
+		t.Errorf("expected worker source merged, got %s", worker.Source)
+	}
+	if !strings.Contains(worker.Content, "global worker") {
+		t.Error("merged worker should contain global content")
+	}
+	if !strings.Contains(worker.Content, "local worker") {
+		t.Error("merged worker should contain local content")
+	}
+	if !strings.Contains(worker.Content, "repo worker") {
+		t.Error("merged worker should contain repo content")
+	}
+
+	// global-only should remain from global layer
+	if _, ok := defMap["global-only"]; !ok {
+		t.Error("global-only definition not found")
+	}
+
+	// local-only should remain from local layer
+	if _, ok := defMap["local-only"]; !ok {
+		t.Error("local-only definition not found")
+	}
+
+	// repo-only should remain from repo layer
+	if _, ok := defMap["repo-only"]; !ok {
+		t.Error("repo-only definition not found")
+	}
+}
+
+func TestEmptyGlobalDir(t *testing.T) {
+	reader := NewReader("", "", "")
+	defs, err := reader.ReadGlobalDefinitions()
+	if err != nil {
+		t.Fatalf("ReadGlobalDefinitions should not fail for empty path: %v", err)
+	}
+	if len(defs) != 0 {
+		t.Fatalf("expected 0 definitions, got %d", len(defs))
+	}
+}
+
 func TestEmptyLocalDir(t *testing.T) {
-	reader := NewReader("", "")
+	reader := NewReader("", "", "")
 	defs, err := reader.ReadLocalDefinitions()
 	if err != nil {
 		t.Fatalf("ReadLocalDefinitions should not fail for empty path: %v", err)
@@ -412,7 +556,7 @@ func TestEmptyLocalDir(t *testing.T) {
 }
 
 func TestEmptyRepoPath(t *testing.T) {
-	reader := NewReader("", "")
+	reader := NewReader("", "", "")
 	defs, err := reader.ReadRepoDefinitions()
 	if err != nil {
 		t.Fatalf("ReadRepoDefinitions should not fail for empty path: %v", err)

@@ -1922,7 +1922,7 @@ func (d *Daemon) sendAgentDefinitionsToSupervisor(repoName, repoPath string, mqC
 
 	// Create agent reader
 	localAgentsDir := d.paths.RepoAgentsDir(repoName)
-	reader := agents.NewReader(localAgentsDir, repoPath)
+	reader := agents.NewReader(d.paths.GlobalAgentsDir, localAgentsDir, repoPath)
 
 	// Read all definitions
 	definitions, err := reader.ReadAllDefinitions()
